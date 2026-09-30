@@ -6,22 +6,37 @@ import time
 import requests
 from bs4 import BeautifulSoup
 
+# Configuration & Secrets
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
 GSHEET_WEBHOOK_URL = os.getenv("GSHEET_WEBHOOK_URL")
 SEEN_FILE = "seen_jobs.json"
 
-# Core Skills & Target Criteria
+# Core Skills Criteria
 REQUIRED_SKILLS = ["sql", "excel", "power bi", "powerbi", "tableau", "python", "stakeholder management"]
 
-EXPERIENCE_PATTERNS = [
-    r"\b1\s*[-to]+\s*3\s*y", r"\b1\s*[-to]+\s*2\s*y", r"\b2\s*[-to]+\s*3\s*y",
-    r"\b1\+\s*y", r"\b2\+\s*y", r"1\s*-\s*3\s*years", r"\bjunior\b", r"\bassociate\b"
+# Strict 1-3 Years Experience Regex
+ALLOWED_EXP_PATTERNS = [
+    r"\b1\s*[-to]+\s*3\s*(?:years?|yrs?|y)\b",
+    r"\b1\s*[-to]+\s*2\s*(?:years?|yrs?|y)\b",
+    r"\b2\s*[-to]+\s*3\s*(?:years?|yrs?|y)\b",
+    r"(?<![0-9-])\b[123]\s+(?:years?|yrs?)\b",
+    r"(?<![0-9-])\b[12]\+\s*(?:years?|yrs?|y)\b",
+    r"\bjunior\b",
+    r"\bassociate\b"
 ]
 
-EXCLUDE_PATTERNS = [
-    r"\bsenior\b", r"\blead\b", r"\bmanager\b", r"\bprincipal\b",
-    r"\bhead\b", r"\bdirector\b", r"[4-9]\+\s*y", r"[4-9]\s*[-to]+\s*\d+\s*y"
+# Exclude Senior, Lead, or 4+ Years Postings
+EXCLUDE_TITLE_PATTERNS = [
+    r"\bsenior\b", r"\bsr\.?\b", r"\blead\b", r"\bprincipal\b", 
+    r"\bstaff\b", r"\bdirector\b", r"\bvp\b", r"\bhead of\b"
+]
+
+EXCLUDE_EXP_PATTERNS = [
+    r"\b[4-9]\+\s*(?:years?|yrs?|y)\b",
+    r"\b[4-9]\s*[-to]+\s*\d+\s*(?:years?|yrs?|y)\b",
+    r"\b1[0-9]\+\s*(?:years?|yrs?|y)\b",
+    r"(?<![0-9-])\b[4-9]\s+(?:years?|yrs?)\b"
 ]
 
 TARGET_ROLES = [
@@ -47,17 +62,27 @@ def evaluate_job(title, desc=""):
     title_lower = title.lower()
     text = f"{title} {desc}".lower()
 
-    # Discard senior / lead roles
-    if any(re.search(pat, text) for pat in EXCLUDE_PATTERNS):
+    # 1. Reject if title designates a senior/lead tier
+    if any(re.search(pat, title_lower) for pat in EXCLUDE_TITLE_PATTERNS):
         return False, []
 
+    # 2. Reject if explicitly requires 4+ years of experience
+    if any(re.search(pat, text) for pat in EXCLUDE_EXP_PATTERNS):
+        return False, []
+
+    # 3. Check skills
     matched_skills = [s for s in REQUIRED_SKILLS if s in text]
 
-    # Rule 1: 2+ skills matched
-    if len(matched_skills) >= 2:
-        return True, matched_skills
+    # 4. Check 1-3 years experience signal
+    has_target_exp = any(re.search(pat, text) for pat in ALLOWED_EXP_PATTERNS)
 
-    # Rule 2: Relevant Analyst or Founder's Office role title
+    # Acceptance rule:
+    # (a) If experience pattern explicitly matches 1-3 years + at least 1 skill, OR
+    # (b) Role is a target title (Analyst/MIS/Founder's Office) and matches at least 1 skill
+    if (has_target_exp and len(matched_skills) >= 1) or len(matched_skills) >= 2:
+        detected = matched_skills if matched_skills else ["SQL / Excel / Analytics"]
+        return True, detected
+
     if any(role in title_lower for role in TARGET_ROLES):
         detected = matched_skills if matched_skills else ["SQL / Excel / Analytics (Role Match)"]
         return True, detected
@@ -65,7 +90,7 @@ def evaluate_job(title, desc=""):
     return False, []
 
 # =========================================================
-# 1. THE ORIGINAL ENGINE: DIRECT ATS FEEDS (High Yield)
+# 1. ATS BOARDS (High-Yield Direct Feeds)
 # =========================================================
 ATS_SOURCES = [
     {"type": "greenhouse", "board": "celonis", "name": "Celonis"},
@@ -100,6 +125,11 @@ for src in ATS_SOURCES:
         is_valid, matched_skills = evaluate_job(title, desc)
         if is_valid:
             target_url = job.get("absolute_url") or job.get("hostedUrl") or ""
+            
+            emails = re.findall(r'[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+', desc)
+            phones = re.findall(r'(?:\+91|0)?[6-9]\d{9}', desc)
+            contact = emails[0] if emails else (phones[0] if phones else "Direct ATS Application Portal")
+
             matches.append({
                 "id": job_id,
                 "title": title,
@@ -108,16 +138,16 @@ for src in ATS_SOURCES:
                 "skills": ", ".join(set(matched_skills)),
                 "jd_url": target_url,
                 "apply_url": target_url,
-                "contact": "Direct ATS Application Portal"
+                "contact": contact
             })
             seen_ids.add(job_id)
 
 # =========================================================
-# 2. LINKEDIN INDIA ENGINE
+# 2. LINKEDIN INDIA ENGINE (1-3 YRS FOCUS)
 # =========================================================
 linkedin_queries = [
-    "Data Analyst India",
-    "Business Analyst India",
+    "Data Analyst 1-3 years India",
+    "Business Analyst 1-3 years India",
     "MIS Executive India",
     "Founder Office India",
     "Associate Analyst Data Analytics India"
@@ -171,36 +201,36 @@ for query in linkedin_queries:
         except Exception:
             continue
 
-# =========================================================
-# 3. DISPATCH ALL MATCHES TO GSHEET & TELEGRAM
-# =========================================================
-print(f"Total matching jobs found: {len(matches)}")
+print(f"Total Filtered (1-3 Yrs) Listings: {len(matches)}")
 
-# A. Push ALL matches to Google Sheet (No slicing/truncation)
+# =========================================================
+# 3. WRITE ALL MATCHES TO GOOGLE SHEET
+# =========================================================
 if GSHEET_WEBHOOK_URL:
     for m in matches:
         try:
-            resp = requests.post(
+            requests.post(
                 GSHEET_WEBHOOK_URL,
                 json=m,
                 headers={"Content-Type": "application/json"},
                 allow_redirects=True,
                 timeout=15
             )
-            print(f"GSheet posted [{m['title']}]: HTTP {resp.status_code}")
         except Exception as e:
-            print(f"Failed to post to GSheet: {e}")
+            print(f"GSheet write error: {e}")
 
-# B. Send cards to Telegram + Final Run Notification
+# =========================================================
+# 4. SEND CARDS & COMPLETION NOTIFICATION TO TELEGRAM
+# =========================================================
 if TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID:
-    for m in matches[:20]:  # Top 20 cards sent as previews to avoid chat limits
+    for m in matches[:25]:
         msg = (
-            f"🎯 *New Job Alert*\n\n"
+            f"🎯 *New Job Alert (1-3 Yrs)*\n\n"
             f"💼 *Role:* {m['title']}\n"
-            f"🏢 *Company:* {m['company']} ({m['location']})\n"
+            f"🏢 *Company:* {m['company']} ({m.get('location', 'Global')})\n"
             f"🛠 *Skills:* {m['skills']}\n"
             f"📬 *Contact / HR:* `{m['contact']}`\n\n"
-            f"📄 [View Job Description]({m['jd_url']})\n"
+            f"📄 [Job Description]({m['jd_url']})\n"
             f"🚀 [Apply Link]({m['apply_url']})"
         )
         try:
@@ -213,17 +243,18 @@ if TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID:
             pass
 
     now_ist = time.strftime("%Y-%m-%d %I:%M %p")
-    summary_msg = (
-        f"✅ *Job Scan Complete*\n\n"
+    summary = (
+        f"✅ *Job Scan Finished*\n\n"
         f"🕒 *Time:* {now_ist}\n"
-        f"📊 *Total Jobs Added to Sheet:* {len(matches)}\n"
-        f"📋 Complete list saved in today's date tab on Google Sheets."
+        f"🎯 *Target:* 1-3 Years Experience (Analytics & Founder's Office)\n"
+        f"📊 *Total Listings Collected:* {len(matches)}\n"
+        f"📋 All listings saved in today's date tab on Google Sheets."
     )
     requests.post(
         f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage",
-        json={"chat_id": TELEGRAM_CHAT_ID, "text": summary_msg, "parse_mode": "Markdown"}
+        json={"chat_id": TELEGRAM_CHAT_ID, "text": summary, "parse_mode": "Markdown"}
     )
 
-# 4. Save state
+# 5. Save state
 with open(SEEN_FILE, "w") as f:
     json.dump(list(seen_ids), f)
