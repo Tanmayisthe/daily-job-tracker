@@ -159,7 +159,10 @@ for src in ATS_SOURCES:
         continue
 
 # 3. Deliver to Telegram & Google Sheet
+print(f"Total matching jobs found: {len(matches)}")
+
 for m in matches[:15]:
+    # A. Send to Telegram
     if TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID:
         msg = (
             f"🎯 *New Job Alert*\n\n"
@@ -170,16 +173,28 @@ for m in matches[:15]:
             f"📄 [View Job Description]({m['jd_url']})\n"
             f"🚀 [Apply Link]({m['apply_url']})"
         )
-        requests.post(
-            f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage",
-            json={"chat_id": TELEGRAM_CHAT_ID, "text": msg, "parse_mode": "Markdown", "disable_web_page_preview": True}
-        )
+        try:
+            requests.post(
+                f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage",
+                json={"chat_id": TELEGRAM_CHAT_ID, "text": msg, "parse_mode": "Markdown", "disable_web_page_preview": True},
+                timeout=10
+            )
+        except Exception as e:
+            print(f"Telegram error: {e}")
 
+    # B. Send to Google Sheet with redirect handling
     if GSHEET_WEBHOOK_URL:
         try:
-            requests.post(GSHEET_WEBHOOK_URL, json=m, timeout=5)
-        except Exception:
-            pass
+            resp = requests.post(
+                GSHEET_WEBHOOK_URL,
+                json=m,
+                headers={"Content-Type": "application/json"},
+                allow_redirects=True,
+                timeout=15
+            )
+            print(f"GSheet posted [{m['title']}]: HTTP {resp.status_code}")
+        except Exception as e:
+            print(f"Failed to post to GSheet: {e}")
 
 # 4. Save seen IDs so they will never be sent again
 with open(SEEN_FILE, "w") as f:
