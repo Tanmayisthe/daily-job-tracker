@@ -242,19 +242,19 @@ if TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID:
         except Exception:
             pass
 
-    now_ist = time.strftime("%Y-%m-%d %I:%M %p")
-    summary = (
-        f"✅ *Job Scan Finished*\n\n"
-        f"🕒 *Time:* {now_ist}\n"
-        f"🎯 *Target:* 1-3 Years Experience (Analytics & Founder's Office)\n"
-        f"📊 *Total Listings Collected:* {len(matches)}\n"
-        f"📋 All listings saved in today's date tab on Google Sheets."
-    )
-    requests.post(
-        f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage",
-        json={"chat_id": TELEGRAM_CHAT_ID, "text": summary, "parse_mode": "Markdown"}
-    )
+    from datetime import datetime, timezone, timedelta
 
+# Convert UTC to IST (+5 hours 30 mins)
+ist_offset = timezone(timedelta(hours=5, minutes=30))
+now_ist = datetime.now(ist_offset).strftime("%Y-%m-%d %I:%M %p")
+
+summary = (
+    f"✅ *Job Scan Finished*\n\n"
+    f"🕒 *Time:* {now_ist} IST\n"
+    f"🎯 *Target:* 1-3 Years Experience (Analytics & Founder's Office)\n"
+    f"📊 *Total Listings Collected:* {len(matches)}\n"
+    f"📋 All listings saved in today's date tab on Google Sheets."
+)
 # 5. Save state
 with open(SEEN_FILE, "w") as f:
     json.dump(list(seen_ids), f)
