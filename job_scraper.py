@@ -170,63 +170,71 @@ for src in ATS_SOURCES:
             seen_ids.add(job_id)
 
 # =========================================================
-# 2. LINKEDIN INDIA
+# 2. LINKEDIN MULTI-REGION ENGINE (1-3 YRS FOCUS)
 # =========================================================
-linkedin_queries = [
-    "Data Analyst 1-3 years India",
-    "Business Analyst 1-3 years India",
-    "MIS Executive India",
-    "Founder Office India",
-    "Associate Analyst Data Analytics India"
+linkedin_searches = [
+    # India Hubs
+    {"keywords": "Data Analyst 1-3 years", "location": "India"},
+    {"keywords": "Business Analyst 1-3 years", "location": "India"},
+    {"keywords": "Founder Office", "location": "India"},
+    {"keywords": "MIS Executive", "location": "India"},
+
+    # Global / US / Remote Postings (Peak at Night IST)
+    {"keywords": "Junior Data Analyst Remote", "location": "Worldwide"},
+    {"keywords": "Associate Business Analyst Remote", "location": "Worldwide"},
+    {"keywords": "Data Analyst 1-3 years", "location": "United States"},
+    {"keywords": "Associate Analytics Remote", "location": "European Union"}
 ]
 
-for query in linkedin_queries:
-    encoded_q = urllib.parse.quote(query)
-    for start_idx in [0, 25]:
-        url = f"https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?keywords={encoded_q}&location=India&start={start_idx}"
-        try:
-            res = requests.get(url, headers=headers, timeout=12)
-            if res.status_code != 200:
+for item in linkedin_searches:
+    encoded_q = urllib.parse.quote(item["keywords"])
+    encoded_loc = urllib.parse.quote(item["location"])
+    
+    # Check fresh page 1 for each target market
+    url = f"https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?keywords={encoded_q}&location={encoded_loc}&start=0"
+    try:
+        res = requests.get(url, headers=headers, timeout=12)
+        if res.status_code != 200:
+            continue
+
+        soup = BeautifulSoup(res.text, "html.parser")
+        cards = soup.find_all("li")
+        if not cards:
+            continue
+
+        for card in cards:
+            t_tag = card.find("h3", class_="base-search-card__title")
+            c_tag = card.find("h4", class_="base-search-card__subtitle")
+            l_tag = card.find("a", class_="base-card__full-link")
+            loc_tag = card.find("span", class_="job-search-card__location")
+
+            if not (t_tag and l_tag):
                 continue
 
-            soup = BeautifulSoup(res.text, "html.parser")
-            cards = soup.find_all("li")
-            if not cards:
-                break
+            job_title = t_tag.get_text(strip=True)
+            jd_url = l_tag.get("href", "").split("?")[0]
+            job_id = f"li_{jd_url.split('-')[-1]}" if "-" in jd_url else jd_url
 
-            for card in cards:
-                t_tag = card.find("h3", class_="base-search-card__title")
-                c_tag = card.find("h4", class_="base-search-card__subtitle")
-                l_tag = card.find("a", class_="base-card__full-link")
-                loc_tag = card.find("span", class_="job-search-card__location")
+            if job_id in seen_ids:
+                continue
 
-                if not (t_tag and l_tag):
-                    continue
+            is_valid, matched_skills = evaluate_job(job_title)
+            if is_valid:
+                matches.append({
+                    "id": job_id,
+                    "title": job_title,
+                    "company": c_tag.get_text(strip=True) if c_tag else "Confidential",
+                    "location": loc_tag.get_text(strip=True) if loc_tag else item["location"],
+                    "skills": ", ".join(set(matched_skills)),
+                    "jd_url": jd_url,
+                    "apply_url": jd_url,
+                    "contact": "Apply via LinkedIn"
+                })
+                seen_ids.add(job_id)
 
-                job_title = t_tag.get_text(strip=True)
-                jd_url = l_tag.get("href", "").split("?")[0]
-                job_id = f"li_{jd_url.split('-')[-1]}" if "-" in jd_url else jd_url
-
-                if job_id in seen_ids:
-                    continue
-
-                is_valid, matched_skills = evaluate_job(job_title)
-                if is_valid:
-                    matches.append({
-                        "id": job_id,
-                        "title": job_title,
-                        "company": c_tag.get_text(strip=True) if c_tag else "Confidential",
-                        "location": loc_tag.get_text(strip=True) if loc_tag else "India",
-                        "skills": ", ".join(set(matched_skills)),
-                        "jd_url": jd_url,
-                        "apply_url": jd_url,
-                        "contact": "Apply via LinkedIn"
-                    })
-                    seen_ids.add(job_id)
-
-            time.sleep(1)
-        except Exception:
-            continue
+        time.sleep(1.5)  # Safe buffer to prevent rate-limiting across queries
+    except Exception:
+        continue
 
 print(f"Total Matches Found: {len(matches)}")
 
