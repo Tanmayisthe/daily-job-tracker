@@ -2,8 +2,12 @@ name: Daily Job Alert
 
 on:
   schedule:
-    # Runs at 8:00 AM, 2:00 PM, and 8:00 PM IST automatically
-    - cron: '30 2,8,14 * * *'
+    # 02:30 UTC = 8:00 AM IST
+    - cron: '30 2 * * *'
+    # 08:30 UTC = 2:00 PM IST
+    - cron: '30 8 * * *'
+    # 14:30 UTC = 8:00 PM IST
+    - cron: '30 14 * * *'
   workflow_dispatch:
 
 jobs:
@@ -35,5 +39,8 @@ jobs:
           git config --global user.name "github-actions[bot]"
           git config --global user.email "github-actions[bot]@users.noreply.github.com"
           git add seen_jobs.json
-          git diff --quiet && git diff --staged --quiet || git commit -m "Update seen jobs list"
-          git push
+          if ! git diff --quiet || ! git diff --staged --quiet; then
+            git commit -m "Update seen jobs list [skip ci]"
+            git pull --rebase origin main
+            git push origin main
+          fi
