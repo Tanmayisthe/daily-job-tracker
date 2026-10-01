@@ -3,6 +3,7 @@ import json
 import re
 import urllib.parse
 import time
+from datetime import datetime, timezone, timedelta
 import requests
 from bs4 import BeautifulSoup
 
@@ -12,10 +13,46 @@ TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
 GSHEET_WEBHOOK_URL = os.getenv("GSHEET_WEBHOOK_URL")
 SEEN_FILE = "seen_jobs.json"
 
-# Core Skills Criteria
+# IST Time Helper
+IST_ZONE = timezone(timedelta(hours=5, minutes=30))
+
+def get_current_ist_str():
+    return datetime.now(IST_ZONE).strftime("%Y-%m-%d %I:%M %p")
+
+def send_telegram_msg(text):
+    if TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID:
+        try:
+            requests.post(
+                f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage",
+                json={
+                    "chat_id": TELEGRAM_CHAT_ID,
+                    "text": text,
+                    "parse_mode": "Markdown",
+                    "disable_web_page_preview": True
+                },
+                timeout=10
+            )
+        except Exception as e:
+            print(f"Telegram notification error: {e}")
+
+# =========================================================
+# 0. SEND SEARCH STARTED NOTIFICATION (IST)
+# =========================================================
+start_time_ist = get_current_ist_str()
+start_msg = (
+    f"🚀 *Job Search Started*\n\n"
+    f"🕒 *Start Time:* {start_time_ist} IST\n"
+    f"🔍 *Scanning:* ATS Boards (Greenhouse/Lever) & LinkedIn India\n"
+    f"🎯 *Filter:* 1–3 Years Experience (Analytics & Founder's Office)\n\n"
+    f"Hang tight, fetching fresh listings..."
+)
+send_telegram_msg(start_msg)
+
+# =========================================================
+# FILTERING CRITERIA
+# =========================================================
 REQUIRED_SKILLS = ["sql", "excel", "power bi", "powerbi", "tableau", "python", "stakeholder management"]
 
-# Strict 1-3 Years Experience Regex
 ALLOWED_EXP_PATTERNS = [
     r"\b1\s*[-to]+\s*3\s*(?:years?|yrs?|y)\b",
     r"\b1\s*[-to]+\s*2\s*(?:years?|yrs?|y)\b",
@@ -26,7 +63,6 @@ ALLOWED_EXP_PATTERNS = [
     r"\bassociate\b"
 ]
 
-# Exclude Senior, Lead, or 4+ Years Postings
 EXCLUDE_TITLE_PATTERNS = [
     r"\bsenior\b", r"\bsr\.?\b", r"\blead\b", r"\bprincipal\b", 
     r"\bstaff\b", r"\bdirector\b", r"\bvp\b", r"\bhead of\b"
@@ -62,23 +98,15 @@ def evaluate_job(title, desc=""):
     title_lower = title.lower()
     text = f"{title} {desc}".lower()
 
-    # 1. Reject if title designates a senior/lead tier
     if any(re.search(pat, title_lower) for pat in EXCLUDE_TITLE_PATTERNS):
         return False, []
 
-    # 2. Reject if explicitly requires 4+ years of experience
     if any(re.search(pat, text) for pat in EXCLUDE_EXP_PATTERNS):
         return False, []
 
-    # 3. Check skills
     matched_skills = [s for s in REQUIRED_SKILLS if s in text]
-
-    # 4. Check 1-3 years experience signal
     has_target_exp = any(re.search(pat, text) for pat in ALLOWED_EXP_PATTERNS)
 
-    # Acceptance rule:
-    # (a) If experience pattern explicitly matches 1-3 years + at least 1 skill, OR
-    # (b) Role is a target title (Analyst/MIS/Founder's Office) and matches at least 1 skill
     if (has_target_exp and len(matched_skills) >= 1) or len(matched_skills) >= 2:
         detected = matched_skills if matched_skills else ["SQL / Excel / Analytics"]
         return True, detected
@@ -90,7 +118,7 @@ def evaluate_job(title, desc=""):
     return False, []
 
 # =========================================================
-# 1. ATS BOARDS (High-Yield Direct Feeds)
+# 1. ATS BOARDS (Greenhouse & Lever)
 # =========================================================
 ATS_SOURCES = [
     {"type": "greenhouse", "board": "celonis", "name": "Celonis"},
@@ -125,7 +153,6 @@ for src in ATS_SOURCES:
         is_valid, matched_skills = evaluate_job(title, desc)
         if is_valid:
             target_url = job.get("absolute_url") or job.get("hostedUrl") or ""
-            
             emails = re.findall(r'[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+', desc)
             phones = re.findall(r'(?:\+91|0)?[6-9]\d{9}', desc)
             contact = emails[0] if emails else (phones[0] if phones else "Direct ATS Application Portal")
@@ -143,7 +170,7 @@ for src in ATS_SOURCES:
             seen_ids.add(job_id)
 
 # =========================================================
-# 2. LINKEDIN INDIA ENGINE (1-3 YRS FOCUS)
+# 2. LINKEDIN INDIA
 # =========================================================
 linkedin_queries = [
     "Data Analyst 1-3 years India",
@@ -201,10 +228,10 @@ for query in linkedin_queries:
         except Exception:
             continue
 
-print(f"Total Filtered (1-3 Yrs) Listings: {len(matches)}")
+print(f"Total Matches Found: {len(matches)}")
 
 # =========================================================
-# 3. WRITE ALL MATCHES TO GOOGLE SHEET
+# 3. WRITE MATCHES TO GOOGLE SHEET
 # =========================================================
 if GSHEET_WEBHOOK_URL:
     for m in matches:
@@ -220,41 +247,43 @@ if GSHEET_WEBHOOK_URL:
             print(f"GSheet write error: {e}")
 
 # =========================================================
-# 4. SEND CARDS & COMPLETION NOTIFICATION TO TELEGRAM
+# 4. SEND INDIVIDUAL JOB CARDS TO TELEGRAM
 # =========================================================
-if TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID:
-    for m in matches[:25]:
-        msg = (
-            f"🎯 *New Job Alert (1-3 Yrs)*\n\n"
-            f"💼 *Role:* {m['title']}\n"
-            f"🏢 *Company:* {m['company']} ({m.get('location', 'Global')})\n"
-            f"🛠 *Skills:* {m['skills']}\n"
-            f"📬 *Contact / HR:* `{m['contact']}`\n\n"
-            f"📄 [Job Description]({m['jd_url']})\n"
-            f"🚀 [Apply Link]({m['apply_url']})"
-        )
-        try:
-            requests.post(
-                f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage",
-                json={"chat_id": TELEGRAM_CHAT_ID, "text": msg, "parse_mode": "Markdown", "disable_web_page_preview": True},
-                timeout=10
-            )
-        except Exception:
-            pass
+for m in matches[:25]:
+    card_msg = (
+        f"🎯 *New Job Alert (1-3 Yrs)*\n\n"
+        f"💼 *Role:* {m['title']}\n"
+        f"🏢 *Company:* {m['company']} ({m.get('location', 'Global')})\n"
+        f"🛠 *Skills:* {m['skills']}\n"
+        f"📬 *Contact / HR:* `{m['contact']}`\n\n"
+        f"📄 [Job Description]({m['jd_url']})\n"
+        f"🚀 [Apply Link]({m['apply_url']})"
+    )
+    send_telegram_msg(card_msg)
 
-    from datetime import datetime, timezone, timedelta
+# =========================================================
+# 5. SEND SEARCH ENDED NOTIFICATION (IST)
+# =========================================================
+end_time_ist = get_current_ist_str()
 
-# Convert UTC to IST (+5 hours 30 mins)
-ist_offset = timezone(timedelta(hours=5, minutes=30))
-now_ist = datetime.now(ist_offset).strftime("%Y-%m-%d %I:%M %p")
+if matches:
+    end_msg = (
+        f"✅ *Job Search Ended*\n\n"
+        f"🕒 *End Time:* {end_time_ist} IST\n"
+        f"📊 *Fresh Listings Found:* {len(matches)}\n"
+        f"📋 All listings added to today's date tab on Google Sheets."
+    )
+else:
+    end_msg = (
+        f"ℹ️ *Job Search Ended*\n\n"
+        f"🕒 *End Time:* {end_time_ist} IST\n"
+        f"🔍 *Status:* No new listings found matching 1–3 years experience in this scan."
+    )
 
-summary = (
-    f"✅ *Job Scan Finished*\n\n"
-    f"🕒 *Time:* {now_ist} IST\n"
-    f"🎯 *Target:* 1-3 Years Experience (Analytics & Founder's Office)\n"
-    f"📊 *Total Listings Collected:* {len(matches)}\n"
-    f"📋 All listings saved in today's date tab on Google Sheets."
-)
-# 5. Save state
+send_telegram_msg(end_msg)
+
+# =========================================================
+# 6. SAVE SEEN IDS
+# =========================================================
 with open(SEEN_FILE, "w") as f:
     json.dump(list(seen_ids), f)
