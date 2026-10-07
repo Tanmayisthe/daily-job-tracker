@@ -7,13 +7,15 @@ from datetime import datetime, timezone, timedelta
 import requests
 from bs4 import BeautifulSoup
 
-# Configuration & Secrets
+# =========================================================
+# CONFIGURATION & ENVIRONMENT SECRETS
+# =========================================================
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
 GSHEET_WEBHOOK_URL = os.getenv("GSHEET_WEBHOOK_URL")
 SEEN_FILE = "seen_jobs.json"
 
-# IST Time Helper
+# IST Timezone (+5:30)
 IST_ZONE = timezone(timedelta(hours=5, minutes=30))
 
 def get_current_ist_str():
@@ -30,37 +32,30 @@ def send_telegram_msg(text):
                     "parse_mode": "Markdown",
                     "disable_web_page_preview": True
                 },
-                timeout=10
+                timeout=12
             )
         except Exception as e:
             print(f"Telegram notification error: {e}")
 
 # =========================================================
-# 0. SEND SEARCH STARTED NOTIFICATION (IST)
+# 0. DISPATCH SEARCH STARTED NOTIFICATION (IST)
 # =========================================================
 start_time_ist = get_current_ist_str()
 start_msg = (
     f"🚀 *Job Search Started*\n\n"
     f"🕒 *Start Time:* {start_time_ist} IST\n"
-    f"🔍 *Scanning:* ATS Boards (Greenhouse/Lever) & LinkedIn India\n"
-    f"🎯 *Filter:* 1–3 Years Experience (Analytics & Founder's Office)\n\n"
-    f"Hang tight, fetching fresh listings..."
+    f"🔍 *Scanning:* Global ATS Boards (Greenhouse/Lever) & LinkedIn\n"
+    f"🎯 *Filter:* 1–3 Years Experience (Requires: SQL, Excel, BI, or Python)\n\n"
+    f"Fetching real-time listings..."
 )
 send_telegram_msg(start_msg)
 
 # =========================================================
-# FILTERING CRITERIA
+# FILTERING LOGIC
 # =========================================================
-REQUIRED_SKILLS = ["sql", "excel", "power bi", "powerbi", "tableau", "python", "stakeholder management"]
-
-ALLOWED_EXP_PATTERNS = [
-    r"\b1\s*[-to]+\s*3\s*(?:years?|yrs?|y)\b",
-    r"\b1\s*[-to]+\s*2\s*(?:years?|yrs?|y)\b",
-    r"\b2\s*[-to]+\s*3\s*(?:years?|yrs?|y)\b",
-    r"(?<![0-9-])\b[123]\s+(?:years?|yrs?)\b",
-    r"(?<![0-9-])\b[12]\+\s*(?:years?|yrs?|y)\b",
-    r"\bjunior\b",
-    r"\bassociate\b"
+REQUIRED_SKILLS = [
+    "sql", "excel", "power bi", "powerbi", "tableau", 
+    "python", "stakeholder management"
 ]
 
 EXCLUDE_TITLE_PATTERNS = [
@@ -91,30 +86,33 @@ if os.path.exists(SEEN_FILE):
 
 matches = []
 headers = {
-    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
 }
 
 def evaluate_job(title, desc=""):
     title_lower = title.lower()
     text = f"{title} {desc}".lower()
 
+    # 1. Reject senior/lead/director roles
     if any(re.search(pat, title_lower) for pat in EXCLUDE_TITLE_PATTERNS):
         return False, []
 
+    # 2. Reject jobs explicitly demanding 4+ years
     if any(re.search(pat, text) for pat in EXCLUDE_EXP_PATTERNS):
         return False, []
 
+    # 3. Detect matching technical skills
     matched_skills = [s for s in REQUIRED_SKILLS if s in text]
-    has_target_exp = any(re.search(pat, text) for pat in ALLOWED_EXP_PATTERNS)
 
-    if (has_target_exp and len(matched_skills) >= 1) or len(matched_skills) >= 2:
-        detected = matched_skills if matched_skills else ["SQL / Excel / Analytics"]
-        return True, detected
+    # Universal Rule:
+    # Must have AT LEAST 1 required skill (even if the role title is a target role).
+    # If it is NOT in target roles, having at least 1 required skill will still capture it.
+    if len(matched_skills) >= 1:
+        # Normalize skill casing for display
+        clean_skills = [s.title() if s != "sql" else "SQL" for s in matched_skills]
+        return True, clean_skills
 
-    if any(role in title_lower for role in TARGET_ROLES):
-        detected = matched_skills if matched_skills else ["SQL / Excel / Analytics (Role Match)"]
-        return True, detected
-
+    # Zero skills found -> discard
     return False, []
 
 # =========================================================
@@ -155,7 +153,7 @@ for src in ATS_SOURCES:
             target_url = job.get("absolute_url") or job.get("hostedUrl") or ""
             emails = re.findall(r'[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+', desc)
             phones = re.findall(r'(?:\+91|0)?[6-9]\d{9}', desc)
-            contact = emails[0] if emails else (phones[0] if phones else "Direct ATS Application Portal")
+            contact = emails[0] if emails else (phones[0] if phones else "Direct ATS Portal")
 
             matches.append({
                 "id": job_id,
@@ -170,128 +168,25 @@ for src in ATS_SOURCES:
             seen_ids.add(job_id)
 
 # =========================================================
-# 2. LINKEDIN MULTI-REGION ENGINE (1-3 YRS FOCUS)
+# 2. LINKEDIN SEARCHES (India & Global / Remote)
 # =========================================================
 linkedin_searches = [
-    # India Hubs
+    # India Core Queries
     {"keywords": "Data Analyst 1-3 years", "location": "India"},
     {"keywords": "Business Analyst 1-3 years", "location": "India"},
     {"keywords": "Founder Office", "location": "India"},
     {"keywords": "MIS Executive", "location": "India"},
 
-    # Global / US / Remote Postings (Peak at Night IST)
+    # Global / Remote Roles
     {"keywords": "Junior Data Analyst Remote", "location": "Worldwide"},
     {"keywords": "Associate Business Analyst Remote", "location": "Worldwide"},
-    {"keywords": "Data Analyst 1-3 years", "location": "United States"},
-    {"keywords": "Associate Analytics Remote", "location": "European Union"}
+    {"keywords": "Data Analyst 1-3 years", "location": "United States"}
 ]
 
 for item in linkedin_searches:
     encoded_q = urllib.parse.quote(item["keywords"])
     encoded_loc = urllib.parse.quote(item["location"])
     
-    # Check fresh page 1 for each target market
     url = f"https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?keywords={encoded_q}&location={encoded_loc}&start=0"
     try:
-        res = requests.get(url, headers=headers, timeout=12)
-        if res.status_code != 200:
-            continue
-
-        soup = BeautifulSoup(res.text, "html.parser")
-        cards = soup.find_all("li")
-        if not cards:
-            continue
-
-        for card in cards:
-            t_tag = card.find("h3", class_="base-search-card__title")
-            c_tag = card.find("h4", class_="base-search-card__subtitle")
-            l_tag = card.find("a", class_="base-card__full-link")
-            loc_tag = card.find("span", class_="job-search-card__location")
-
-            if not (t_tag and l_tag):
-                continue
-
-            job_title = t_tag.get_text(strip=True)
-            jd_url = l_tag.get("href", "").split("?")[0]
-            job_id = f"li_{jd_url.split('-')[-1]}" if "-" in jd_url else jd_url
-
-            if job_id in seen_ids:
-                continue
-
-            is_valid, matched_skills = evaluate_job(job_title)
-            if is_valid:
-                matches.append({
-                    "id": job_id,
-                    "title": job_title,
-                    "company": c_tag.get_text(strip=True) if c_tag else "Confidential",
-                    "location": loc_tag.get_text(strip=True) if loc_tag else item["location"],
-                    "skills": ", ".join(set(matched_skills)),
-                    "jd_url": jd_url,
-                    "apply_url": jd_url,
-                    "contact": "Apply via LinkedIn"
-                })
-                seen_ids.add(job_id)
-
-        time.sleep(1.5)  # Safe buffer to prevent rate-limiting across queries
-    except Exception:
-        continue
-
-print(f"Total Matches Found: {len(matches)}")
-
-# =========================================================
-# 3. WRITE MATCHES TO GOOGLE SHEET
-# =========================================================
-if GSHEET_WEBHOOK_URL:
-    for m in matches:
-        try:
-            requests.post(
-                GSHEET_WEBHOOK_URL,
-                json=m,
-                headers={"Content-Type": "application/json"},
-                allow_redirects=True,
-                timeout=15
-            )
-        except Exception as e:
-            print(f"GSheet write error: {e}")
-
-# =========================================================
-# 4. SEND INDIVIDUAL JOB CARDS TO TELEGRAM
-# =========================================================
-for m in matches[:25]:
-    card_msg = (
-        f"🎯 *New Job Alert (1-3 Yrs)*\n\n"
-        f"💼 *Role:* {m['title']}\n"
-        f"🏢 *Company:* {m['company']} ({m.get('location', 'Global')})\n"
-        f"🛠 *Skills:* {m['skills']}\n"
-        f"📬 *Contact / HR:* `{m['contact']}`\n\n"
-        f"📄 [Job Description]({m['jd_url']})\n"
-        f"🚀 [Apply Link]({m['apply_url']})"
-    )
-    send_telegram_msg(card_msg)
-
-# =========================================================
-# 5. SEND SEARCH ENDED NOTIFICATION (IST)
-# =========================================================
-end_time_ist = get_current_ist_str()
-
-if matches:
-    end_msg = (
-        f"✅ *Job Search Ended*\n\n"
-        f"🕒 *End Time:* {end_time_ist} IST\n"
-        f"📊 *Fresh Listings Found:* {len(matches)}\n"
-        f"📋 All listings added to today's date tab on Google Sheets."
-    )
-else:
-    end_msg = (
-        f"ℹ️ *Job Search Ended*\n\n"
-        f"🕒 *End Time:* {end_time_ist} IST\n"
-        f"🔍 *Status:* No new listings found matching 1–3 years experience in this scan."
-    )
-
-send_telegram_msg(end_msg)
-
-# =========================================================
-# 6. SAVE SEEN IDS
-# =========================================================
-with open(SEEN_FILE, "w") as f:
-    json.dump(list(seen_ids), f)
+        res = requests.get(url, headers=headers, timeout=12
