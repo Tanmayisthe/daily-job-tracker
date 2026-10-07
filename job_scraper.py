@@ -44,36 +44,49 @@ start_time_ist = get_current_ist_str()
 start_msg = (
     f"🚀 *Job Search Started*\n\n"
     f"🕒 *Start Time:* {start_time_ist} IST\n"
-    f"🔍 *Scanning:* Global ATS Boards (Greenhouse/Lever) & LinkedIn\n"
-    f"🎯 *Filter:* 1–3 Years Experience (Requires: SQL, Excel, BI, or Python)\n\n"
-    f"Fetching real-time listings..."
+    f"🔍 *Scanning:* ATS Boards (Greenhouse/Lever) & LinkedIn\n"
+    f"🎯 *Filter:* 1–3 Years Experience (Min 2 Core Skills: SQL, Excel, BI, Tableau, Python)\n\n"
+    f"Fetching verified listings..."
 )
 send_telegram_msg(start_msg)
 
 # =========================================================
 # FILTERING LOGIC
 # =========================================================
-REQUIRED_SKILLS = [
-    "sql", "excel", "power bi", "powerbi", "tableau", 
-    "python", "stakeholder management"
-]
+# Distinct analytics skill dictionary for boundary matching
+SKILL_MAP = {
+    "sql": r"\bsql\b",
+    "excel": r"\bexcel\b",
+    "power bi": r"\bpower\s*bi\b",
+    "tableau": r"\btableau\b",
+    "python": r"\bpython\b",
+    "stakeholder management": r"\bstakeholder\s+management\b"
+}
 
+# Block senior/lead/director roles
 EXCLUDE_TITLE_PATTERNS = [
     r"\bsenior\b", r"\bsr\.?\b", r"\blead\b", r"\bprincipal\b", 
-    r"\bstaff\b", r"\bdirector\b", r"\bvp\b", r"\bhead of\b"
+    r"\bstaff\b", r"\bdirector\b", r"\bvp\b", r"\bhead of\b",
+    r"\bsoftware engineer\b", r"\bbackend\b", r"\bfrontend\b", 
+    r"\bfull[\s-]?stack\b", r"\bdevops\b", r"\barchitect\b",
+    r"\bjava\b", r"\bswe\b", r"\bsde\b"
 ]
 
+# Block software engineering stacks
+EXCLUDE_TECH_PATTERNS = [
+    r"\bhibernate\b", r"\bspring boot\b", r"\bspring framework\b",
+    r"\bmicroservices\b", r"\bkubernetes\b", r"\bdocker\b",
+    r"\bci/cd\b", r"\bgolang\b", r"\brust\b", r"\bc\+\+\b",
+    r"\bjava developer\b"
+]
+
+# Block experience requirements higher than 3 years (e.g. 3-6 yrs, 4+ yrs)
 EXCLUDE_EXP_PATTERNS = [
+    r"\b[3-9]\s*[-to]+\s*[5-9]\s*(?:years?|yrs?|y)\b",
     r"\b[4-9]\+\s*(?:years?|yrs?|y)\b",
     r"\b[4-9]\s*[-to]+\s*\d+\s*(?:years?|yrs?|y)\b",
     r"\b1[0-9]\+\s*(?:years?|yrs?|y)\b",
     r"(?<![0-9-])\b[4-9]\s+(?:years?|yrs?)\b"
-]
-
-TARGET_ROLES = [
-    "data analyst", "business analyst", "mis executive", "mis analyst",
-    "founder office", "founder's office", "associate analyst", "analytics",
-    "bi analyst", "reporting analyst", "operations analyst"
 ]
 
 seen_ids = set()
@@ -93,26 +106,30 @@ def evaluate_job(title, desc=""):
     title_lower = title.lower()
     text = f"{title} {desc}".lower()
 
-    # 1. Reject senior/lead/director roles
+    # 1. Reject senior/lead/dev titles
     if any(re.search(pat, title_lower) for pat in EXCLUDE_TITLE_PATTERNS):
         return False, []
 
-    # 2. Reject jobs explicitly demanding 4+ years
+    # 2. Reject software engineering frameworks
+    if any(re.search(pat, text) for pat in EXCLUDE_TECH_PATTERNS):
+        return False, []
+
+    # 3. Reject high-experience roles (3-6 yrs, 4+ yrs, etc.)
     if any(re.search(pat, text) for pat in EXCLUDE_EXP_PATTERNS):
         return False, []
 
-    # 3. Detect matching technical skills
-    matched_skills = [s for s in REQUIRED_SKILLS if s in text]
+    # 4. Check for matched technical skills using regex boundaries
+    matched_skills = []
+    for skill_name, pattern in SKILL_MAP.items():
+        if re.search(pattern, text):
+            # Clean display label
+            label = "SQL" if skill_name == "sql" else skill_name.title()
+            matched_skills.append(label)
 
-    # Universal Rule:
-    # Must have AT LEAST 1 required skill (even if the role title is a target role).
-    # If it is NOT in target roles, having at least 1 required skill will still capture it.
-    if len(matched_skills) >= 1:
-        # Normalize skill casing for display
-        clean_skills = [s.title() if s != "sql" else "SQL" for s in matched_skills]
-        return True, clean_skills
+    # 5. STRICT RULE: Must contain at least 2 distinct technical skills
+    if len(matched_skills) >= 2:
+        return True, matched_skills
 
-    # Zero skills found -> discard
     return False, []
 
 # =========================================================
@@ -160,7 +177,7 @@ for src in ATS_SOURCES:
                 "title": title,
                 "company": src["name"],
                 "location": "Global / Remote",
-                "skills": ", ".join(set(matched_skills)),
+                "skills": ", ".join(matched_skills),
                 "jd_url": target_url,
                 "apply_url": target_url,
                 "contact": contact
@@ -171,13 +188,10 @@ for src in ATS_SOURCES:
 # 2. LINKEDIN SEARCHES (India & Global / Remote)
 # =========================================================
 linkedin_searches = [
-    # India Core Queries
     {"keywords": "Data Analyst 1-3 years", "location": "India"},
     {"keywords": "Business Analyst 1-3 years", "location": "India"},
     {"keywords": "Founder Office", "location": "India"},
     {"keywords": "MIS Executive", "location": "India"},
-
-    # Global / Remote Roles
     {"keywords": "Junior Data Analyst Remote", "location": "Worldwide"},
     {"keywords": "Associate Business Analyst Remote", "location": "Worldwide"},
     {"keywords": "Data Analyst 1-3 years", "location": "United States"}
@@ -214,7 +228,6 @@ for item in linkedin_searches:
             if job_id in seen_ids:
                 continue
 
-            # Check both the title and the card text to find any tool skills
             card_text = card.get_text(separator=" ", strip=True)
             is_valid, matched_skills = evaluate_job(job_title, card_text)
 
@@ -224,14 +237,14 @@ for item in linkedin_searches:
                     "title": job_title,
                     "company": c_tag.get_text(strip=True) if c_tag else "Confidential",
                     "location": loc_tag.get_text(strip=True) if loc_tag else item["location"],
-                    "skills": ", ".join(set(matched_skills)),
+                    "skills": ", ".join(matched_skills),
                     "jd_url": jd_url,
                     "apply_url": jd_url,
                     "contact": "Apply via LinkedIn"
                 })
                 seen_ids.add(job_id)
 
-        time.sleep(1.5)  # Safe buffer to prevent rate limiting
+        time.sleep(1.5)
     except Exception:
         continue
 
@@ -256,7 +269,7 @@ if GSHEET_WEBHOOK_URL:
 # =========================================================
 # 4. SEND INDIVIDUAL JOB CARDS TO TELEGRAM
 # =========================================================
-for m in matches[:30]:  # Cap at 30 to avoid Telegram flood limits per run
+for m in matches[:30]:
     card_msg = (
         f"🎯 *New Job Alert (1-3 Yrs)*\n\n"
         f"💼 *Role:* {m['title']}\n"
@@ -284,7 +297,7 @@ else:
     end_msg = (
         f"ℹ️ *Job Search Ended*\n\n"
         f"🕒 *End Time:* {end_time_ist} IST\n"
-        f"🔍 *Status:* No new listings found matching technical skills in this scan."
+        f"🔍 *Status:* No new listings met the 2+ technical skills & 1–3 yr criteria."
     )
 
 send_telegram_msg(end_msg)
