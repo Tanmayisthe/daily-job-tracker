@@ -189,4 +189,108 @@ for item in linkedin_searches:
     
     url = f"https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search?keywords={encoded_q}&location={encoded_loc}&start=0"
     try:
-        res = requests.get(url, headers=headers, timeout=12
+        res = requests.get(url, headers=headers, timeout=12)
+        if res.status_code != 200:
+            continue
+
+        soup = BeautifulSoup(res.text, "html.parser")
+        cards = soup.find_all("li")
+        if not cards:
+            continue
+
+        for card in cards:
+            t_tag = card.find("h3", class_="base-search-card__title")
+            c_tag = card.find("h4", class_="base-search-card__subtitle")
+            l_tag = card.find("a", class_="base-card__full-link")
+            loc_tag = card.find("span", class_="job-search-card__location")
+
+            if not (t_tag and l_tag):
+                continue
+
+            job_title = t_tag.get_text(strip=True)
+            jd_url = l_tag.get("href", "").split("?")[0]
+            job_id = f"li_{jd_url.split('-')[-1]}" if "-" in jd_url else jd_url
+
+            if job_id in seen_ids:
+                continue
+
+            # Check both the title and the card text to find any tool skills
+            card_text = card.get_text(separator=" ", strip=True)
+            is_valid, matched_skills = evaluate_job(job_title, card_text)
+
+            if is_valid:
+                matches.append({
+                    "id": job_id,
+                    "title": job_title,
+                    "company": c_tag.get_text(strip=True) if c_tag else "Confidential",
+                    "location": loc_tag.get_text(strip=True) if loc_tag else item["location"],
+                    "skills": ", ".join(set(matched_skills)),
+                    "jd_url": jd_url,
+                    "apply_url": jd_url,
+                    "contact": "Apply via LinkedIn"
+                })
+                seen_ids.add(job_id)
+
+        time.sleep(1.5)  # Safe buffer to prevent rate limiting
+    except Exception:
+        continue
+
+print(f"Total Matches Found: {len(matches)}")
+
+# =========================================================
+# 3. WRITE MATCHES TO GOOGLE SHEET
+# =========================================================
+if GSHEET_WEBHOOK_URL:
+    for m in matches:
+        try:
+            requests.post(
+                GSHEET_WEBHOOK_URL,
+                json=m,
+                headers={"Content-Type": "application/json"},
+                allow_redirects=True,
+                timeout=15
+            )
+        except Exception as e:
+            print(f"GSheet write error: {e}")
+
+# =========================================================
+# 4. SEND INDIVIDUAL JOB CARDS TO TELEGRAM
+# =========================================================
+for m in matches[:30]:  # Cap at 30 to avoid Telegram flood limits per run
+    card_msg = (
+        f"🎯 *New Job Alert (1-3 Yrs)*\n\n"
+        f"💼 *Role:* {m['title']}\n"
+        f"🏢 *Company:* {m['company']} ({m.get('location', 'Global')})\n"
+        f"🛠 *Skills:* {m['skills']}\n"
+        f"📬 *Contact / HR:* `{m['contact']}`\n\n"
+        f"📄 [Job Description]({m['jd_url']})\n"
+        f"🚀 [Apply Link]({m['apply_url']})"
+    )
+    send_telegram_msg(card_msg)
+
+# =========================================================
+# 5. DISPATCH SEARCH ENDED NOTIFICATION (IST)
+# =========================================================
+end_time_ist = get_current_ist_str()
+
+if matches:
+    end_msg = (
+        f"✅ *Job Search Ended*\n\n"
+        f"🕒 *End Time:* {end_time_ist} IST\n"
+        f"📊 *Fresh Listings Found:* {len(matches)}\n"
+        f"📋 All listings added to today's date tab on Google Sheets."
+    )
+else:
+    end_msg = (
+        f"ℹ️ *Job Search Ended*\n\n"
+        f"🕒 *End Time:* {end_time_ist} IST\n"
+        f"🔍 *Status:* No new listings found matching technical skills in this scan."
+    )
+
+send_telegram_msg(end_msg)
+
+# =========================================================
+# 6. PERSIST SEEN IDS
+# =========================================================
+with open(SEEN_FILE, "w") as f:
+    json.dump(list(seen_ids), f)
