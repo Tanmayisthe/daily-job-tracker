@@ -45,15 +45,14 @@ start_msg = (
     f"🚀 *Job Search Started*\n\n"
     f"🕒 *Start Time:* {start_time_ist} IST\n"
     f"🔍 *Scanning:* ATS Boards (Greenhouse/Lever) & LinkedIn\n"
-    f"🎯 *Filter:* 1–3 Years Experience (Min 2 Core Skills: SQL, Excel, BI, Tableau, Python)\n\n"
-    f"Fetching verified listings..."
+    f"🎯 *Filter:* 1–3 Years Experience (Analytics, BI, MIS & Founder's Office)\n\n"
+    f"Fetching real-time listings..."
 )
 send_telegram_msg(start_msg)
 
 # =========================================================
 # FILTERING LOGIC
 # =========================================================
-# Distinct analytics skill dictionary for boundary matching
 SKILL_MAP = {
     "sql": r"\bsql\b",
     "excel": r"\bexcel\b",
@@ -62,6 +61,12 @@ SKILL_MAP = {
     "python": r"\bpython\b",
     "stakeholder management": r"\bstakeholder\s+management\b"
 }
+
+TARGET_ROLES = [
+    "data analyst", "business analyst", "mis executive", "mis analyst",
+    "founder office", "founder's office", "associate analyst", "analytics",
+    "bi analyst", "reporting analyst", "operations analyst"
+]
 
 # Block senior/lead/director roles
 EXCLUDE_TITLE_PATTERNS = [
@@ -80,7 +85,7 @@ EXCLUDE_TECH_PATTERNS = [
     r"\bjava developer\b"
 ]
 
-# Block experience requirements higher than 3 years (e.g. 3-6 yrs, 4+ yrs)
+# Block experience requirements higher than 3 years
 EXCLUDE_EXP_PATTERNS = [
     r"\b[3-9]\s*[-to]+\s*[5-9]\s*(?:years?|yrs?|y)\b",
     r"\b[4-9]\+\s*(?:years?|yrs?|y)\b",
@@ -118,16 +123,23 @@ def evaluate_job(title, desc=""):
     if any(re.search(pat, text) for pat in EXCLUDE_EXP_PATTERNS):
         return False, []
 
-    # 4. Check for matched technical skills using regex boundaries
+    # 4. Check for matched technical skills
     matched_skills = []
     for skill_name, pattern in SKILL_MAP.items():
         if re.search(pattern, text):
-            # Clean display label
             label = "SQL" if skill_name == "sql" else skill_name.title()
             matched_skills.append(label)
 
-    # 5. STRICT RULE: Must contain at least 2 distinct technical skills
-    if len(matched_skills) >= 2:
+    # 5. TARGET ROLE MATCH:
+    # If the job title matches target analyst/founder roles, accept immediately
+    is_target_role = any(role in title_lower for role in TARGET_ROLES)
+    if is_target_role:
+        clean_skills = matched_skills if matched_skills else ["Analytics / Business Tools"]
+        return True, clean_skills
+
+    # 6. OTHER ROLES:
+    # If the title is not a standard analyst title, require at least 1-2 core skills
+    if len(matched_skills) >= 1:
         return True, matched_skills
 
     return False, []
@@ -256,15 +268,18 @@ print(f"Total Matches Found: {len(matches)}")
 if GSHEET_WEBHOOK_URL:
     for m in matches:
         try:
-            requests.post(
+            res = requests.post(
                 GSHEET_WEBHOOK_URL,
                 json=m,
                 headers={"Content-Type": "application/json"},
                 allow_redirects=True,
                 timeout=15
             )
+            print(f"GSheet posted [{m['title'][:25]}]: HTTP {res.status_code}")
         except Exception as e:
             print(f"GSheet write error: {e}")
+else:
+    print("WARNING: GSHEET_WEBHOOK_URL secret is not set!")
 
 # =========================================================
 # 4. SEND INDIVIDUAL JOB CARDS TO TELEGRAM
@@ -297,7 +312,7 @@ else:
     end_msg = (
         f"ℹ️ *Job Search Ended*\n\n"
         f"🕒 *End Time:* {end_time_ist} IST\n"
-        f"🔍 *Status:* No new listings met the 2+ technical skills & 1–3 yr criteria."
+        f"🔍 *Status:* No new listings met criteria in this scan."
     )
 
 send_telegram_msg(end_msg)
